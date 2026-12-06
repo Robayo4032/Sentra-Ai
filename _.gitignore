@@ -1,0 +1,11 @@
+# Claves y datos personales: NUNCA subir
+api_key.txt
+token_movil.txt
+config.json
+memoria.json
+tareas.json
+
+# Python
+venv/
+__pycache__/
+*.pyc

@@ -937,12 +937,11 @@ class HUD:
         w = s.modal('ACCESO CELULAR', 540, 430)
         tk.Label(w, text='Escanea este código QR desde tu celular para hablar con ' + S['nombre'] + ':', bg=BG, fg=TX, font=('Segoe UI', 10)).pack(pady=(8, 2))
         tk.Label(w, text='(Asegúrate de que el celular esté en el mismo Wi-Fi que la PC)', bg=BG, fg=MUT, font=('Segoe UI', 8)).pack(pady=(0, 4))
-        qr_url = f"https://api.qrserver.com/v1/create-qr-code/?size=180x180&data={urllib.parse.quote(url)}"
+        # El QR se genera en tu PC (paquete 'qrcode'); la URL lleva tu clave, así que nunca se envía a un servicio externo.
         try:
-            from PIL import ImageTk, Image
-            req = urllib.request.Request(qr_url, headers={'User-Agent': 'SentraAI/1.0'})
-            img_data = urllib.request.urlopen(req, timeout=4).read()
-            img = Image.open(io.BytesIO(img_data))
+            from PIL import ImageTk
+            import qrcode
+            img = qrcode.make(url).get_image().resize((180, 180)).convert('RGB')
             photo = ImageTk.PhotoImage(img)
             lbl = tk.Label(w, image=photo, bg=BG)
             lbl.image = photo
