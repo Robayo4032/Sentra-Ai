@@ -1,8 +1,0 @@
-api_key.txt
-token_movil.txt
-config.json
-memoria.json
-tareas.json
-venv/
-__pycache__/
-*.pyc
