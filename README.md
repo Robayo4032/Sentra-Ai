@@ -1,3 +1,4 @@
+<p align="center"><img src="sentra_logo.png" width="120"></p>
 # 🤖 Sentra AI
 
 Asistente de voz local para Windows, hecho en Python. Funciona con [Ollama](https://ollama.com), así que tus conversaciones no salen de tu PC. Se activa diciendo su nombre, entiende voz con Whisper, responde hablando y puede manejar el PC (abrir apps, volumen, clima, notas, temporizadores...).
