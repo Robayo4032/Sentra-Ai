@@ -1,0 +1,7 @@
+ollama
+psutil
+sounddevice
+numpy
+faster-whisper
+pillow
+python-pptx

@@ -7,8 +7,6 @@ Uso:  python sentra_ai.py
 import os, sys, json, time, ast, re, base64, secrets, threading, subprocess, webbrowser, datetime, operator, ctypes, unicodedata, collections
 import urllib.request, urllib.parse
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
-try: import google.generativeai as genai
-except ImportError: genai = None
 
 def _imp(n):
     try: return __import__(n)
@@ -22,13 +20,20 @@ except Exception: voz_sentra_ai = None
 
 AQUI = os.path.dirname(os.path.abspath(__file__)); P = lambda f: os.path.join(AQUI, f)
 HOME = os.path.expanduser('~')
-CFG = {'nombre': 'Sentra Ai', 'modelo': 'llama3.1', 'vision': 'llava', 'whisper': 'small', 'mic': None, 'voz': '', 'puerto': 8765, 'color': '#00e5ff', 'carpeta_git': ''}
+CFG = {'nombre': 'Sentra Ai', 'modelo': 'llama3.1', 'vision': 'llava', 'whisper': 'small', 'mic': None, 'voz': '', 'puerto': 8765, 'color': '#00e5ff', 'carpeta_git': '', 'lan': False, 'escucha_al_inicio': False}
 def cargar(f, d):
     try: return json.load(open(P(f), encoding='utf-8'))
     except Exception: return d
 def guardar(f, v): json.dump(v, open(P(f), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
 CFG.update(cargar('config.json', {})); MEM = cargar('memoria.json', []); TAREAS = cargar('tareas.json', [])
 TOKEN = secrets.token_urlsafe(16)
+# Clave aparte para el móvil / PhoneBox: persistente, y solo sirve para /ask, /api/estado y /api/escuchar (no puede confirmar acciones peligrosas)
+try: TOKEN_MOVIL = open(P('token_movil.txt')).read().strip()
+except Exception: TOKEN_MOVIL = ''
+if not TOKEN_MOVIL:
+    TOKEN_MOVIL = secrets.token_urlsafe(16)
+    try: open(P('token_movil.txt'), 'w').write(TOKEN_MOVIL)
+    except Exception: pass
 S = {'estado': 'listo', 'nombre': CFG['nombre'], 'color': CFG['color'], 'voz': True, 'escucha': False, 'una': False, 'activo': 0, 'pendiente': None, 'vol': 50, 'mudo': False}
 EV, UNDO, HIST, TURNO = [], [], [], threading.Lock()
 def ev(q, t): EV.append({'id': len(EV) + 1, 'q': q, 't': t})
@@ -255,55 +260,34 @@ def sistema():
             f"Ahora: {datetime.datetime.now():%Y-%m-%d %H:%M}. Lo que sabes del usuario: {'; '.join(MEM) or 'nada aún'}.")
 def pensar(texto):
     HIST.append({'role': 'user', 'content': texto}); msgs = [{'role': 'system', 'content': sistema()}] + HIST[-16:]
-
-    # Intento Gemini (Nube)
-    try:
-        api_key = open(P('api_key.txt'), 'r').read().strip()
-        if genai:
-            genai.configure(api_key=api_key)
-            model = genai.GenerativeModel(model_name='gemini-1.5-flash', tools=HERR)
-            # Gemini usa una estructura de chat distinta, adaptamos los msgs
-            chat = model.start_chat(history=[])
-            # El sistema se pasa como instrucción inicial
-            response = model.generate_content(f"{sistema()}\\n\\n{texto}")
-            # Nota: Gemini Tool Use requiere un flujo más complejo,
-            # para simplificar empezamos con respuesta de texto y luego implementamos Tools.
-            r = response.text.strip()
-    except Exception as e:
-        r = None # Fallback a Ollama
-
-    if r is None:
-        # Fallback a Ollama (Local)
-        for _ in range(5):
-            try: m = ollama.chat(model=CFG['modelo'], messages=msgs, tools=HERR).message
-            except Exception as e:
-                if 'tool' not in str(e).lower(): raise
-                m = ollama.chat(model=CFG['modelo'], messages=msgs).message
-            msgs.append(m)
-            if not m.tool_calls: break
-            for tc in m.tool_calls:
-                nom, args = tc.function.name, dict(tc.function.arguments or {}); ev('sis', f'[herramienta] {nom} → {json.dumps(args, ensure_ascii=False)[:90]}')
-                try: r_tool = str(TOOLS[nom](**args)) if nom in TOOLS else 'Herramienta desconocida.'
-                except Exception as e: r_tool = f'Error: {e}'
-                msgs.append({'role': 'tool', 'content': r_tool, 'tool_name': nom})
-            r = (m.content or 'Hecho, señor.').strip()
-
-    HIST.append({'role': 'assistant', 'content': r}); return r
+    for _ in range(5):
+        try: m = ollama.chat(model=CFG['modelo'], messages=msgs, tools=HERR).message
+        except Exception as e:
+            if 'tool' not in str(e).lower(): raise
+            m = ollama.chat(model=CFG['modelo'], messages=msgs).message
+        msgs.append(m)
+        if not m.tool_calls: break
+        for tc in m.tool_calls:
+            nom, args = tc.function.name, dict(tc.function.arguments or {}); ev('sis', f'[herramienta] {nom} → {json.dumps(args, ensure_ascii=False)[:90]}')
+            try: r = str(TOOLS[nom](**args)) if nom in TOOLS else 'Herramienta desconocida.'
+            except Exception as e: r = f'Error: {e}'
+            msgs.append({'role': 'tool', 'content': r, 'tool_name': nom})
+    r = (m.content or 'Hecho, señor.').strip(); HIST.append({'role': 'assistant', 'content': r}); return r
 def confirmar(ok):
     p, S['pendiente'] = S['pendiente'], None
     if not p: return
     ev('sis', ('Ejecutando: ' if ok else 'Cancelado: ') + p[0])
     if ok: threading.Thread(target=p[1], daemon=True).start()
-def turno(texto):
+def turno(texto, remoto=False):
     callar()
     with TURNO:
-        ev('tú', texto); S['estado'] = 'pensando'
-        if S['pendiente'] and re.match(r'(si )?(confirmo|confirmar|adelante|dale)', norm(texto)): confirmar(True); r = 'Confirmado, señor.'
-        elif S['pendiente'] and re.match(r'(cancelo|cancelar|cancela|no)\b', norm(texto)): confirmar(False); r = 'Cancelado, señor.'
+        ev('tú (móvil)' if remoto else 'tú', texto); S['estado'] = 'pensando'
+        if not remoto and S['pendiente'] and re.match(r'(si )?(confirmo|confirmar|adelante|dale)', norm(texto)): confirmar(True); r = 'Confirmado, señor.'
+        elif not remoto and S['pendiente'] and re.match(r'(cancelo|cancelar|cancela|no)\b', norm(texto)): confirmar(False); r = 'Cancelado, señor.'
         else:
             try: r = pensar(texto)
             except Exception as e: r = 'No logro hablar con el modelo, señor. ¿Está abierto Ollama y descargado «' + CFG['modelo'] + '»?' if 'onnect' in str(e) or 'not found' in str(e) else 'Tuve un problema: ' + str(e)[:120]
-        ev('sentra ai', r); hablar(r); S['estado'] = 'listo' if not S['escucha'] else 'escuchando'
+        ev('sentra ai', r); hablar(r); S['estado'] = 'listo' if not S['escucha'] else 'escuchando'; return r
 
 # ---------- micrófono y reconocimiento ----------
 WM = None
@@ -332,8 +316,11 @@ def bucle_voz():
         except Exception as e: ev('sis', 'Error de micrófono: ' + str(e)[:100]); S['escucha'] = S['una'] = False; S['estado'] = 'listo'; continue
         una, S['una'] = S['una'], False
         if a is None: S['estado'] = 'escuchando' if S['escucha'] else 'listo'; continue
-        S['estado'] = 'pensando'; t = stt(a); nt = norm(t)
-        nombres = {norm(S['nombre']), 'sentra ai', 'edith', 'yarvis'}
+        S['estado'] = 'pensando'
+        try: t = stt(a)
+        except Exception as e: ev('sis', 'Error de Whisper: ' + str(e)[:160]); S['escucha'] = S['una'] = False; S['estado'] = 'listo'; continue
+        nt = norm(t); ev('sis', '🎤 Oí: ' + (t or '(nada)'))
+        nombres = sorted({norm(S['nombre']), 'sentra ai', 'sentra ia', 'sentra', 'centra', 'sendra', 'centra ai', 'edith', 'yarvis'}, key=len, reverse=True)
         if len(nt) < 2: S['estado'] = 'escuchando' if S['escucha'] else 'listo'; continue
         if una or time.time() < S['activo'] or any(n in nt for n in nombres):
             t = re.sub(r'^\W*(' + '|'.join(nombres) + r')\W*', '', t, flags=re.I) or 'Hola'; turno(t); S['activo'] = time.time() + 12
@@ -368,23 +355,51 @@ def _nueva(d): HIST.clear(); UNDO.clear(); ev('sis', '— Conversación nueva (s
 def _color(d): S['color'] = d['color'] if re.fullmatch(r'#[0-9a-fA-F]{6}', d['color']) else S['color']; return {'ok': 1}
 RUTAS = {'/api/chat': lambda d: _bg(turno, d['texto'][:500]), '/api/interrumpir': interrumpir, '/api/confirmar': lambda d: (confirmar(bool(d['ok'])), {'ok': 1})[1], '/api/voz': _voz,
          '/api/escucha': _escucha, '/api/hablar': interrumpir, '/api/mic/probar': mic_probar, '/api/mic/usar': mic_usar, '/api/olvidar': _olv, '/api/nueva': _nueva, '/api/color': _color, '/api/imagen': imagen}
+MOVIL = """<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sentra</title>
+<style>body{margin:0;background:#070b10;color:#cfe8ef;font:16px system-ui;display:flex;flex-direction:column;height:100dvh}#c{flex:1;overflow:auto;padding:14px}
+.m{padding:10px 14px;border-radius:14px;margin:8px 0;max-width:85%}.u{background:#1b2a35;margin-left:auto}.a{background:#0b1219;border:1px solid #14424f}
+form{display:flex;gap:8px;padding:10px;background:#0b1219}input{flex:1;background:#070b10;color:#fff;border:1px solid #16313b;border-radius:20px;padding:10px 14px;font-size:16px}
+button{background:#00e5ff;border:0;border-radius:20px;padding:10px 16px;font-weight:700}</style></head><body><div id="c"><div class="m a">Listo.</div></div>
+<form id="f"><button type="button" id="mic">🎤</button><input id="t" placeholder="Escribe…" autocomplete="off"><button>Enviar</button></form>
+<script>const K=new URLSearchParams(location.search).get('k'),c=document.getElementById('c');
+const add=(t,k)=>{const d=document.createElement('div');d.className='m '+k;d.textContent=t;c.appendChild(d);c.scrollTop=c.scrollHeight;return d};
+document.getElementById('mic').onclick=()=>fetch('/api/escuchar?k='+K);
+document.getElementById('f').onsubmit=async e=>{e.preventDefault();const i=document.getElementById('t'),t=i.value.trim();if(!t)return;i.value='';add(t,'u');const a=add('…','a');
+try{const r=await fetch('/ask?k='+K+'&q='+encodeURIComponent(t));a.textContent=(await r.json()).respuesta||'Listo.'}catch(x){a.textContent='Sin conexión con el PC.'}};</script></body></html>"""
+def ip_lan():
+    try:
+        import socket; so = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); so.connect(('8.8.8.8', 80)); ip = so.getsockname()[0]; so.close(); return ip
+    except Exception: return '127.0.0.1'
+def escuchar_una_vez(): callar(); S['una'] = True; S['estado'] = 'escuchando'; return {'ok': 1}
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def _send(self, obj, code=200, ctype='application/json', raw=None):
         b = raw if raw is not None else json.dumps(obj, ensure_ascii=False).encode()
         self.send_response(code); self.send_header('Content-Type', ctype + '; charset=utf-8'); self.send_header('Content-Length', str(len(b))); self.send_header('Cache-Control', 'no-store'); self.end_headers(); self.wfile.write(b)
-    def _auth(self, q): return (self.headers.get('Host') or '').split(':')[0] in ('127.0.0.1', 'localhost') and (self.headers.get('X-K') == TOKEN or q.get('k', [''])[0] == TOKEN)
+    def _rol(self, q):
+        k = self.headers.get('X-K') or q.get('k', [''])[0]
+        local = (self.headers.get('Host') or '').split(':')[0] in ('127.0.0.1', 'localhost')
+        if local and secrets.compare_digest(k, TOKEN): return 'pc'
+        if secrets.compare_digest(k, TOKEN_MOVIL) and (CFG['lan'] or local): return 'movil'
+        return None
     def do_GET(self):
-        u = urllib.parse.urlparse(self.path); q = urllib.parse.parse_qs(u.query)
-        if not self._auth(q): return self._send({'error': 'no autorizado'}, 403)
+        u = urllib.parse.urlparse(self.path); q = urllib.parse.parse_qs(u.query); rol = self._rol(q)
+        if not rol: return self._send({'error': 'no autorizado'}, 403)
+        if u.path == '/ask':
+            t = q.get('q', [''])[0].strip()[:500]
+            return self._send({'respuesta': turno(t, remoto=(rol == 'movil')) if t else 'No recibí ninguna pregunta.'})
+        if u.path == '/api/escuchar': return self._send(escuchar_una_vez())
+        if u.path == '/api/estado':
+            e = estado(int(q.get('desde', ['0'])[0])); return self._send(e if rol == 'pc' else {'estado': e['estado'], 'nombre': e['nombre'], 'pendiente': bool(e['pendiente'])})
+        if u.path == '/m': return self._send(None, ctype='text/html', raw=MOVIL.encode())
+        if rol != 'pc': return self._send({'error': 'no autorizado'}, 403)
         if u.path == '/':
             raw = open(P('hud.html'), 'rb').read() if os.path.exists(P('hud.html')) else b'<!DOCTYPE html><html><body><h1>Sentra AI en linea</h1></body></html>'
             return self._send(None, ctype='text/html', raw=raw)
-        if u.path == '/api/estado': return self._send(estado(int(q.get('desde', ['0'])[0])))
         if u.path == '/api/mics': return self._send(lista_mics())
         self._send({'error': 'no existe'}, 404)
     def do_POST(self):
-        if not self._auth({}): return self._send({'error': 'no autorizado'}, 403)
+        if self._rol({}) != 'pc': return self._send({'error': 'no autorizado'}, 403)
         n = int(self.headers.get('Content-Length') or 0)
         if n > 30_000_000: return self._send({'error': 'demasiado grande'}, 413)
         f = RUTAS.get(urllib.parse.urlparse(self.path).path)
@@ -397,7 +412,9 @@ if __name__ == '__main__':
     except Exception: ev('sis', 'No encuentro Ollama. Instálalo desde ollama.com y ábrelo.')
     if not (sd and WhisperModel): ev('sis', 'Micrófono desactivado: falta sounddevice o faster-whisper.')
     threading.Thread(target=bucle_voz, daemon=True).start()
+    if CFG['escucha_al_inicio'] and sd and WhisperModel: S['escucha'] = True; S['estado'] = 'escuchando'; ev('sis', 'Escucha activada: di «' + S['nombre'] + '» y tu orden.')
     url = f"http://127.0.0.1:{CFG['puerto']}/?k={TOKEN}"; print(f"{S['nombre']} en línea → {url}  (Ctrl+C para salir)")
-    if not os.environ.get('JARVIS_NO_BROWSER'): webbrowser.open(url)
-    try: ThreadingHTTPServer(('127.0.0.1', CFG['puerto']), H).serve_forever()
+    if CFG['lan']: print(f"Móvil / PhoneBox → http://{ip_lan()}:{CFG['puerto']}/m?k={TOKEN_MOVIL}")
+    if not (os.environ.get('SENTRA_NO_BROWSER') or os.environ.get('JARVIS_NO_BROWSER')): webbrowser.open(url)
+    try: ThreadingHTTPServer(('0.0.0.0' if CFG['lan'] else '127.0.0.1', CFG['puerto']), H).serve_forever()
     except KeyboardInterrupt: callar()
